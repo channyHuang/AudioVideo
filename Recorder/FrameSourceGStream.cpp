@@ -246,14 +246,9 @@ void FrameSourceGStream::setTeeAddr(const std::string& sInput) {
         "avdec_h264 ! videoconvert ! video/x-raw,format=BGR ! "
         "appsink name=sink max-buffers=2 drop=true sync=false async=false "
         // 录制
-        // "t. ! queue max-size-buffers=0 max-size-time=2000000000 leaky=no ! "
-        // "mpegtsmux name=mux ! "
-        // "appsink name=ts_sink sync=false max-buffers=16 drop=false";
-
-
-        "t. ! queue ! avdec_h264 ! videorate drop-only=true ! video/x-raw,framerate=5/1 ! "
-        "videoconvert ! x264enc tune=zerolatency bitrate=512 key-int-max=25 ! "
-        "h264parse ! mpegtsmux ! appsink name=ts_sink sync=false max-buffers=16 drop=false";
+        "t. ! queue max-size-buffers=0 max-size-time=2000000000 leaky=no ! "
+        "mpegtsmux name=mux ! "
+        "appsink name=ts_sink sync=false max-buffers=16 drop=false";
 
     printf("sAddr = [%s]\n", sAddr.c_str());
 }
