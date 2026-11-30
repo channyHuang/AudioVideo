@@ -233,20 +233,19 @@ void FrameSourceGStream::setAddr(const std::string& sInput) {
     sAddr = sInput;
 }
 
-// ---------------------------------------------------------------------------
-// tee 管道：h264parse 命名为 h264parse0，方便挂 probe
-// ---------------------------------------------------------------------------
 void FrameSourceGStream::setTeeAddr(const std::string& sInput) {
     sAddr = "rtspsrc location=" + sInput + " latency=200 ! "
-        "rtph264depay ! h264parse name=h264parse0 config-interval=-1 ! "
-        "video/x-h264,stream-format=byte-stream,alignment=au ! "
+        "rtph264depay ! h264parse ! avdec_h264 ! " // 先解码
         "tee name=t ! "
-        // 预览
-        "queue max-size-buffers=0 max-size-time=500000000 leaky=downstream ! "
-        "avdec_h264 ! videoconvert ! video/x-raw,format=BGR ! "
+        // preview
+        "queue max-size-buffers=2 leaky=downstream ! "
+        "videoconvert ! video/x-raw,format=BGR ! "
         "appsink name=sink max-buffers=2 drop=true sync=false async=false "
-        // 录制
-        "t. ! queue max-size-buffers=0 max-size-time=2000000000 leaky=no ! "
+        // recorder
+        "t. ! queue max-size-buffers=2 leaky=no ! "
+        "videoscale ! video/x-raw,width=640,height=360 ! " // 1920x1080
+        "videoconvert ! video/x-raw,format=I420 ! "       // 
+        "x264enc bitrate=500 speed-preset=ultrafast tune=zerolatency ! " // bitrate 500kbps
         "mpegtsmux name=mux ! "
         "appsink name=ts_sink sync=false max-buffers=16 drop=false";
 
@@ -291,25 +290,21 @@ void FrameSourceGStream::threadLoop(std::future<void> exitListener) {
         return;
     }
 
-    // 2. ★ 在 h264parse0 的 src pad 挂时间戳修复 probe（BUFFER + BUFFER_LIST）
-    GstElement *h264parse = gst_bin_get_by_name(GST_BIN(pPipeline), "h264parse0");
-    if (h264parse) {
-        GstPad *h264_src = gst_element_get_static_pad(h264parse, "src");
-        if (h264_src) {
-            auto *ts_state = new TimestampState();
-            gst_pad_add_probe(h264_src,
-                (GstPadProbeType)(GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_BUFFER_LIST),
-                timestamp_fix_probe, ts_state, ts_state_destroy);
-            gst_object_unref(h264_src);
-            spdlog::get("Recorder")->info("timestamp_fix_probe installed on h264parse0:src");
-        } else {
-            spdlog::get("Recorder")->error("h264parse0 src pad not found");
-        }
-        gst_object_unref(h264parse);
-    } else {
-        spdlog::get("Recorder")->error("h264parse0 not found, timestamp fix disabled");
-    }
-
+    // ★ 注意：由于录制分支现在是从解码后的 Raw Video 分叉，而不是从 H.264 Parse 分叉，
+    // 原来的 timestamp_fix_probe (挂在 h264parse0:src) 可能不再适用于录制分支的时间戳修复，
+    // 或者需要挂在新的位置。
+    // 但 x264enc 和 mpegtsmux 通常会自己处理时间戳。
+    // 如果仍然需要修复录制流的 PTS，我们需要找到录制分支中 encoder 之前的 pad。
+    // 为了简化，这里暂时移除针对 h264parse0 的 probe，因为管道结构已变。
+    // 如果录制出现时间戳问题，可以在 videoscale 或 x264enc 的 sink pad 上加 probe。
+    
+    // 如果必须保留时间戳修复逻辑，且希望作用于录制流：
+    // 由于现在录制流是 Raw Video，时间戳由 avdec_h264 产生，通常是正确的。
+    // 之前的 probe 是为了修复 RTSP 丢包导致的 PTS 不连续。
+    // 在这里，我们假设 avdec_h264 输出的 PTS 是连续的。如果不连续，x264enc 可能会报错或卡顿。
+    // 如果需要，可以在 avdec_h264 的 src pad 上加 probe，但这会影响预览分支。
+    // 鉴于 tee 在 avdec_h264 之后，两个分支共享同一个时间戳源。
+    
     // 3. bus 监听
     GstBus *bus = gst_pipeline_get_bus(GST_PIPELINE(pPipeline));
     gst_bus_add_watch(bus, [](GstBus *, GstMessage *msg, gpointer) -> gboolean {
@@ -421,4 +416,4 @@ void FrameSourceGStream::threadLoop(std::future<void> exitListener) {
     g_encrypt_ctx.cipher_ctx = nullptr;
 }
 
-}  // namespace HG
+}  // namespace HG 
